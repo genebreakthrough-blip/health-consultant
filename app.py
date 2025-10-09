@@ -8,6 +8,7 @@ from llama_index.agent.openai import OpenAIAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
+# --- NEW IMPORTS FOR CUSTOM RETRIEVER ---
 from llama_index.core.retrievers import BaseRetriever
 from llama_index.core.schema import QueryBundle, NodeWithScore
 from llama_index.retrievers.bm25 import BM25Retriever
@@ -20,7 +21,6 @@ os.environ["LLAMA_CLOUD_API_KEY"] = st.secrets.get("LLAMA_CLOUD_API_KEY")
 # --- Firebase Initialization ---
 @st.cache_resource
 def initialize_firestore():
-    # ... (this function is correct)
     try:
         service_account_str = st.secrets["FIREBASE_SERVICE_ACCOUNT"]
         service_account_info = json.loads(service_account_str)
@@ -32,15 +32,20 @@ def initialize_firestore():
         st.error(f"Failed to initialize Firestore: {e}. Please check your secrets configuration.")
         return None
 db = initialize_firestore()
-#... (local_css, UI Setup, and load_and_index_data functions are the same)
+
 def local_css(file_name):
-    #...
-    pass
+    """Loads a local CSS file."""
+    try:
+        with open(file_name) as f:
+            st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+    except FileNotFoundError:
+        st.warning(f"CSS file '{file_name}' not found.")
+
 st.title("My Custom Health Consultant")
 local_css("style.css")
+
 @st.cache_resource(show_spinner="Processing your documents...")
 def load_and_index_data():
-    #...
     if not os.environ.get("LLAMA_CLOUD_API_KEY") or not os.environ.get("OPENAI_API_KEY"):
         st.error("API keys are not configured.")
         st.stop()
@@ -49,16 +54,55 @@ def load_and_index_data():
     index = VectorStoreIndex.from_documents(documents)
     return index, documents
 index, documents = load_and_index_data()
-#... (Admin Sidebar and Firestore functions are the same)
+
+# (Firestore functions are unchanged)
 def save_feedback(question, answer, is_good):
-    #...
-    pass
+    if db is not None and is_good:
+        feedback_ref = db.collection('user_feedback').document()
+        feedback_ref.set({
+            'question': question,
+            'answer': answer,
+            'timestamp': firestore.SERVER_TIMESTAMP
+        })
+        st.toast("Thanks! I'll remember this for next time.", icon="👍")
+
 def get_good_examples(limit=3):
-    #...
-    return ""
+    if db is None:
+        return ""
+    docs = db.collection('user_feedback').order_by(
+        'timestamp', direction=firestore.Query.DESCENDING).limit(limit).stream()
+    examples = ""
+    for doc in docs:
+        data = doc.to_dict()
+        examples += f"\n\nExample of a good past interaction:\n"
+        examples += f"User asked: {data['question']}\n"
+        examples += f"A good response was: {data['answer']}\n"
+    return examples
 
 # --- 3. Create a SMARTER Reasoning Agent (with memory) ---
 if "agent" not in st.session_state:
+    # --- MOVED: Custom Hybrid Retriever Class (Based on your research) ---
+    class CustomHybridRetriever(BaseRetriever):
+        """Custom retriever that combines vector and keyword search results."""
+        def __init__(self, vector_retriever, keyword_retriever):
+            self._vector_retriever = vector_retriever
+            self._keyword_retriever = keyword_retriever
+            super().__init__()
+
+        def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
+            # Get results from both retrievers
+            vector_nodes = self._vector_retriever.retrieve(query_bundle)
+            keyword_nodes = self._keyword_retriever.retrieve(query_bundle)
+
+            # Combine and de-duplicate the results
+            all_nodes = []
+            node_ids = set()
+            for n in vector_nodes + keyword_nodes:
+                if n.node.node_id not in node_ids:
+                    all_nodes.append(n)
+                    node_ids.add(n.node.node_id)
+            return all_nodes
+
     vector_retriever = index.as_retriever(similarity_top_k=5)
     nodes = list(index.docstore.docs.values())
     
@@ -71,7 +115,8 @@ if "agent" not in st.session_state:
         # --- USE OUR NEW CUSTOM RETRIEVER ---
         custom_retriever = CustomHybridRetriever(vector_retriever, bm25_retriever)
         query_engine = index.as_query_engine(retriever=custom_retriever)
-    
+
+    # (The rest of the agent creation is the same)
     query_engine_tool = QueryEngineTool(
         query_engine=query_engine,
         metadata=ToolMetadata(
@@ -98,10 +143,10 @@ if "agent" not in st.session_state:
         """
 
 # --- 4. Handle Chat History and User Interaction ---
+# (This section is unchanged)
 if "messages" not in st.session_state:
     st.session_state.messages = []
-
-# Display chat messages
+# ... (rest of the file is the same)
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
@@ -111,28 +156,21 @@ for message in st.session_state.messages:
                 st.button("👍", key=f"good_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], True))
             with col2:
                 st.button("👎", key=f"bad_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], False))
-
-# Get user input
 if prompt := st.chat_input("Ask a health-related question:"):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
-
     with st.status("Thinking, analyzing, and remembering...", expanded=True) as status:
         good_examples = get_good_examples()
         dynamic_prompt = st.session_state.base_system_prompt + good_examples
-        
         agent = OpenAIAgent.from_tools(
             tools=st.session_state.agent_tools,
             llm=OpenAI(model="gpt-4o"),
             verbose=True,
             system_prompt=dynamic_prompt
         )
-        
         response = agent.chat(prompt)
-        
         message_id = os.urandom(8).hex()
-        
         with st.chat_message("assistant"):
             st.markdown(response.response)
             col1, col2, _ = st.columns([1, 1, 5])
@@ -140,7 +178,6 @@ if prompt := st.chat_input("Ask a health-related question:"):
                 st.button("👍", key=f"good_{message_id}", on_click=save_feedback, args=(prompt, response.response, True))
             with col2:
                 st.button("👎", key=f"bad_{message_id}", on_click=save_feedback, args=(prompt, response.response, False))
-
         st.session_state.messages.append({
             "role": "assistant", 
             "content": response.response, 
@@ -148,7 +185,4 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "question": prompt
         })
         status.update(label="Response received", state="complete")
-
-
-
 
