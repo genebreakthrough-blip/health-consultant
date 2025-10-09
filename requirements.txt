@@ -2,4 +2,7 @@
 streamlit
 llama-index
 llama-parse
+
 openai
+
+This package is now required ---llama-index-llms-openai
