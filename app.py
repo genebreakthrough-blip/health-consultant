@@ -50,7 +50,15 @@ with st.sidebar:
     if password == admin_password and admin_password:
         st.success("Admin access granted!")
         with st.expander("🔍 View Processed Documents"):
-            # ... (Admin view code remains the same) ...
+            # --- FIXED: Added the missing indented block ---
+            if documents:
+                for doc in documents:
+                    filename = doc.metadata.get('file_name', 'Unnamed Document')
+                    with st.container():
+                        st.subheader(f"📄 {filename}")
+                        st.text_area(f"doc_content_{filename}", value=doc.get_content(), height=200, disabled=True)
+            else:
+                st.write("No documents have been processed yet.")
 
 # --- 3. Create a SMARTER Query Engine with HyDE ---
 if "query_engine" not in st.session_state:
