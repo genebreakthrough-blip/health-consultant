@@ -5,3 +5,4 @@ openai
 pymupdf
 llama-index-llms-openai
 llama-index-agent-openai
+llama-index-agent-react
