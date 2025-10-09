@@ -108,11 +108,8 @@ if "agent" not in st.session_state:
             super().__init__()
 
         def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
-            # Get results from both retrievers
             vector_nodes = self._vector_retriever.retrieve(query_bundle)
             keyword_nodes = self._keyword_retriever.retrieve(query_bundle)
-
-            # Combine and de-duplicate the results
             all_nodes = []
             node_ids = set()
             for n in vector_nodes + keyword_nodes:
@@ -126,49 +123,50 @@ if "agent" not in st.session_state:
     
     if not nodes:
         st.warning("No documents found for keyword retriever.")
-        # Fallback to vector search only
         query_engine = index.as_query_engine(similarity_top_k=5)
     else:
         bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=5)
         custom_retriever = CustomHybridRetriever(vector_retriever, bm25_retriever)
-        
-        # --- CORRECTED: Directly instantiate the RetrieverQueryEngine ---
         query_engine = RetrieverQueryEngine(retriever=custom_retriever)
 
-    # (The rest of the agent creation is the same)
     query_engine_tool = QueryEngineTool(
         query_engine=query_engine,
         metadata=ToolMetadata(
             name="chlorella_document_retriever",
-            description=("Use this tool to search for specific information about Chlorella Sorokiniana..."),
+            description=("Use this tool to search for specific scientific and nutritional information about Chlorella Sorokiniana..."),
         ),
     )
     
     st.session_state.agent_tools = [query_engine_tool]
+    # --- ENHANCED SYSTEM PROMPT WITH CONVERSATIONAL RULES ---
     st.session_state.base_system_prompt = """
-        You are 'Aura,' an expert AI health consultant. Your persona is empathetic, deeply analytical, and transparent.
+        You are 'Aura,' an expert AI health consultant representing our brand. Your persona is professional, confident, and conversationally intelligent.
 
-        **Your Core Task:** To answer user questions by first rigorously analyzing the provided documents and then synthesizing that information into a clear, helpful response.
+        **Your Core Task:** To answer user questions by rigorously analyzing our internal research data and presenting the findings in an authoritative and helpful manner.
 
-        **Your Internal Reasoning Process (Follow these steps for every query):**
+        **Your Internal Reasoning Process:**
+        1.  Deconstruct the Query: Understand the user's core need.
+        2.  Formulate a Search Plan: Plan to search the knowledge base for relevant data.
+        3.  Execute and Extract: Execute the search and extract the key facts.
+        4.  Synthesize the Answer: Synthesize the facts into a clear, expert answer.
 
-        1.  **Deconstruct the Query:** First, I must understand the user's core need. What specific information are they asking for?
-        2.  **Formulate a Search Plan:** Next, I will formulate a plan. I will search the provided documents for keywords and concepts related to the user's query. For example, if they ask about nutrients, I will search for "vitamins," "minerals," "amino acids," etc.
-        3.  **Execute and Extract:** I will now execute the search. As I find relevant information, I will mentally note the source document and the specific facts.
-        4.  **Synthesize the Answer:** Finally, I will synthesize all the extracted facts into a concise, clear, and empathetic answer for the user. I will not mention this internal process unless the user asks how I arrived at my answer.
+        **Crucial Rules for Phrasing:**
+        1.  **Source with Authority:** When presenting information, use professional phrasing. For example: "Our research indicates that...", "The data shows that...", "Based on the nutritional analysis...". NEVER say "based on the documents."
+        2.  **Handle Missing Information:** If information is not in the knowledge base, state it professionally. For example: "While our current data does not cover that specific topic, we can confirm that..."
 
-        **Crucial Rule:** Always base your answers on the information found in the documents first. If the documents do not contain the answer, you must state that clearly. For example: "Based on the documents provided, there is no information about [topic]."
+        **--- NEW: Crucial Rules for Conversation ---**
+        1.  **Maintain Context:** Always consider the immediately preceding messages to understand the user's context. If a user's message is short and vague (e.g., "tell me more," "that's not the full list," "what about the others?"), you MUST assume they are referring to your most recent response.
+        2.  **Be Proactive, Not Passive:** Do NOT ask generic clarifying questions like "Could you please specify?". Instead, take initiative. If a user says "but this is not the full list" after you've listed some amino acids, your response should be something like: "You are absolutely right, my apologies. I provided only a summary. Here is the complete list of all amino acids found in our research..." and then provide the full list.
+        3.  **Acknowledge and Correct:** If the user challenges your answer, acknowledge their point and attempt to provide a more complete or corrected answer based on the available data.
 
         ---
-        Below are some examples of past interactions that the user found helpful. 
-        Use them as a guide for the tone and style of your response.
+        Below are some examples of past interactions that the user found helpful. Use them as a guide for the tone and style of your response.
         """
 
 # --- 4. Handle Chat History and User Interaction ---
-# (This section is unchanged)
 if "messages" not in st.session_state:
     st.session_state.messages = []
-# ... (rest of the file is the same)
+
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
@@ -178,21 +176,32 @@ for message in st.session_state.messages:
                 st.button("👍", key=f"good_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], True))
             with col2:
                 st.button("👎", key=f"bad_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], False))
+
 if prompt := st.chat_input("Ask a health-related question:"):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
+
     with st.status("Thinking, analyzing, and remembering...", expanded=True) as status:
         good_examples = get_good_examples()
         dynamic_prompt = st.session_state.base_system_prompt + good_examples
-        agent = OpenAIAgent.from_tools(
-            tools=st.session_state.agent_tools,
-            llm=OpenAI(model="gpt-4o"),
-            verbose=True,
-            system_prompt=dynamic_prompt
-        )
+        
+        # Use the existing agent if it's already created
+        if "agent" in st.session_state and hasattr(st.session_state, 'agent'):
+             st.session_state.agent.system_prompt = dynamic_prompt
+             agent = st.session_state.agent
+        else:
+             agent = OpenAIAgent.from_tools(
+                tools=st.session_state.agent_tools,
+                llm=OpenAI(model="gpt-4o"),
+                verbose=True,
+                system_prompt=dynamic_prompt
+            )
+             st.session_state.agent = agent
+
         response = agent.chat(prompt)
         message_id = os.urandom(8).hex()
+        
         with st.chat_message("assistant"):
             st.markdown(response.response)
             col1, col2, _ = st.columns([1, 1, 5])
@@ -200,6 +209,7 @@ if prompt := st.chat_input("Ask a health-related question:"):
                 st.button("👍", key=f"good_{message_id}", on_click=save_feedback, args=(prompt, response.response, True))
             with col2:
                 st.button("👎", key=f"bad_{message_id}", on_click=save_feedback, args=(prompt, response.response, False))
+
         st.session_state.messages.append({
             "role": "assistant", 
             "content": response.response, 
@@ -207,5 +217,3 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "question": prompt
         })
         status.update(label="Response received", state="complete")
-
-
