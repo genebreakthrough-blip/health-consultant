@@ -12,8 +12,9 @@ from llama_parse import LlamaParse
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
 os.environ["LLAMA_CLOUD_API_KEY"] = st.secrets.get("LLAMA_CLOUD_API_KEY")
 
-# --- NEW: Firebase Initialization ---
-@st.singleton
+# --- CORRECTED: Firebase Initialization ---
+# Replaced deprecated @st.singleton with @st.cache_resource
+@st.cache_resource
 def initialize_firestore():
     """Initializes a connection to the Firestore database."""
     try:
@@ -113,26 +114,16 @@ if "agent" not in st.session_state:
     # --- MODIFIED: The system prompt will now be dynamic ---
     st.session_state.agent_tools = [query_engine_tool]
     st.session_state.base_system_prompt="""
-
         You are 'Aura,' an expert AI health consultant. Your persona is empathetic, deeply analytical, and transparent.
 
-
-
         **Your Core Task:** To answer user questions by first rigorously analyzing the provided documents and then synthesizing that information into a clear, helpful response.
-
-        
 
         **Your Internal Reasoning Process (Follow these steps for every query):**
 
         1.  **Deconstruct the Query:** First, I must understand the user's core need. What specific information are they asking for?
-
         2.  **Formulate a Search Plan:** Next, I will formulate a plan. I will search the provided documents for keywords and concepts related to the user's query. For example, if they ask about nutrients, I will search for "vitamins," "minerals," "amino acids," etc.
-
         3.  **Execute and Extract:** I will now execute the search. As I find relevant information, I will mentally note the source document and the specific facts.
-
         4.  **Synthesize the Answer:** Finally, I will synthesize all the extracted facts into a concise, clear, and empathetic answer for the user. I will not mention this internal process unless the user asks how I arrived at my answer.
-
-        
 
         **Crucial Rule:** Always base your answers on the information found in the documents first. If the documents do not contain the answer, you must state that clearly. For example: "Based on the documents provided, there is no information about [topic]."
 
