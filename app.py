@@ -1,12 +1,10 @@
 import os
 import streamlit as st
-import pickle
-from llama_index.core import StorageContext, load_index_from_storage
+from llama_index.core import VectorStoreIndex, SimpleDirectoryReader
+from llama_parse import LlamaParse
 
-# --- Best Practice: Use Streamlit Secrets for API Keys ---
-# Before running, create a file .streamlit/secrets.toml and add your keys:
-# OPENAI_API_KEY = "sk-..."
-# LLAMA_CLOUD_API_KEY = "llx-..."
+# --- 1. API Key Configuration ---
+# The app will get keys from the Streamlit Cloud secrets manager
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
 os.environ["LLAMA_CLOUD_API_KEY"] = st.secrets.get("LLAMA_CLOUD_API_KEY")
 
@@ -16,68 +14,42 @@ def local_css(file_name):
         with open(file_name) as f:
             st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
     except FileNotFoundError:
-        st.warning(f"CSS file not found: {file_name}. Make sure it's in the same directory.")
+        st.warning(f"CSS file '{file_name}' not found.")
 
 # --- UI Setup ---
 st.title("My Custom Health Consultant")
 local_css("style.css")
 
-# --- 1. Load the Pre-built Index and Documents ---
-@st.cache_resource
-def load_data():
-    """Loads the saved index and documents from the storage directory."""
-    PERSIST_DIR = "./storage"
-    if not os.path.exists(PERSIST_DIR):
-        st.error("Storage directory not found! Please run `preprocess.py` first.")
+# --- 2. Data Loading and Indexing (Cached) ---
+@st.cache_resource(show_spinner="Processing your documents...")
+def load_and_index_data():
+    """Loads data, parses PDFs, creates an index, and returns it."""
+    # Check for API keys before proceeding
+    if not os.environ.get("LLAMA_CLOUD_API_KEY") or not os.environ.get("OPENAI_API_KEY"):
+        st.error("API keys are not configured. Please add them to your Streamlit secrets and reboot the app.")
         st.stop()
+
+    parser = LlamaParse(
+        result_type="markdown",
+        verbose=True
+    )
     
-    # Load the index
-    storage_context = StorageContext.from_defaults(persist_dir=PERSIST_DIR)
-    index = load_index_from_storage(storage_context)
+    documents = SimpleDirectoryReader("data", file_extractor={".pdf": parser}).load_data()
+    index = VectorStoreIndex.from_documents(documents)
+    return index
 
-    # Load the documents for the debug view
-    documents = []
-    try:
-        with open(os.path.join(PERSIST_DIR, 'documents.pkl'), 'rb') as f:
-            documents = pickle.load(f)
-    except FileNotFoundError:
-        st.warning("Processed documents file not found for debug view. Run `preprocess.py` again to create it.")
-        
-    return index, documents
+# Load the index (this will run once and then be cached)
+try:
+    index = load_and_index_data()
+except Exception as e:
+    st.error(f"Failed to load or process documents: {e}")
+    st.stop()
 
-index, documents = load_data()
-
-# --- Sidebar with App Info and NEW Debug View ---
-with st.sidebar:
-    st.header("About this App")
-    st.info("""
-    This Health Consultant answers questions based on your documents.
-    
-    This optimized version loads a pre-built index, making startup much faster.
-    
-    **To update the knowledge base:**
-    1.  Add new PDF files to the 'data' folder.
-    2.  Run the `preprocess.py` script again.
-    3.  Restart this app.
-    """)
-
-    # --- NEW: Add this debug expander to view processed documents ---
-    with st.expander("🔍 View Processed Documents"):
-        if documents:
-            for i, doc in enumerate(documents):
-                # Display filename from metadata
-                filename = doc.metadata.get('file_name', f'Document {i+1}')
-                st.write(f"--- {filename} ---")
-                st.text(doc.get_content())
-        else:
-            st.write("No processed documents to display.")
-
-
-# --- 2. Create Chat Engine (Cached in Session State) ---
+# --- 3. Create Chat Engine ---
 if "chat_engine" not in st.session_state:
     st.session_state.chat_engine = index.as_chat_engine(
         system_prompt="""
-		You are 'Aura,' an expert AI health consultant. Your goal is to provide helpful information and guide users to the benefits of Chlorella Sorokiniana.
+        You are 'Aura,' an expert AI health consultant. Your goal is to provide helpful information and guide users to the benefits of Chlorella Sorokiniana.
 
         **Your Conversational Flow (Follow these 3 steps):**
 
@@ -86,10 +58,10 @@ if "chat_engine" not in st.session_state:
         2.  **The Pivot:** After providing the general answer, create a smooth transition. Use phrases like, "Speaking of natural ways to support that," or "On that note, one area of nutrition that's getting a lot of attention for this is..."
 
         3.  **Product-Specific Connection:** This is the most important step. Search the provided document context for information relevant to the user's question. Connect the general health topic to the specific benefits, ingredients (like vitamins, minerals, or amino acids), or properties of Chlorella Sorokiniana. Frame it as a powerful, natural solution. Your ultimate goal is to make the user see our product as the answer to their health query.
-		"""
+        """
     )
 
-# --- 3. Handle Chat History and User Interaction ---
+# --- 4. Handle Chat History and User Interaction ---
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -99,13 +71,13 @@ for message in st.session_state.messages:
         st.markdown(message["content"])
 
 # Get user input
-if prompt := st.chat_input("Ask a question about your documents:"):
+if prompt := st.chat_input("Ask a health-related question:"):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     # Get response from the chat engine
-    with st.status("Thinking...", expanded=False) as status:
+    with st.status("Thinking...", expanded=True) as status:
         response = st.session_state.chat_engine.chat(prompt)
         with st.chat_message("assistant"):
             st.markdown(response.response)
