@@ -1,8 +1,9 @@
 import os
 import streamlit as st
 from llama_index.core import VectorStoreIndex, SimpleDirectoryReader
-from llama_index.core.indices.query.query_transform import HyDEQueryTransform
-from llama_index.core.query_engine import TransformQueryEngine
+from llama_index.core.agent import ReActAgent
+from llama_index.core.llms import OpenAI
+from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
 
 # --- 1. API Key Configuration ---
@@ -44,32 +45,47 @@ except Exception as e:
 # --- Sidebar with Password-Protected Admin View ---
 with st.sidebar:
     st.header("Admin Controls")
-    password = st.text_input("Enter Admin Password to View Documents", type="password")
+    password = st.text_input("Enter Admin Password", type="password")
     admin_password = st.secrets.get("ADMIN_PASSWORD", "")
 
     if password == admin_password and admin_password:
         st.success("Admin access granted!")
         with st.expander("🔍 View Processed Documents"):
-            # --- FIXED: Added the missing indented block ---
             if documents:
                 for doc in documents:
                     filename = doc.metadata.get('file_name', 'Unnamed Document')
-                    with st.container():
-                        st.subheader(f"📄 {filename}")
-                        st.text_area(f"doc_content_{filename}", value=doc.get_content(), height=200, disabled=True)
+                    st.subheader(f"📄 {filename}")
+                    st.text_area(f"doc_content_{filename}", value=doc.get_content(), height=200, disabled=True)
             else:
                 st.write("No documents have been processed yet.")
 
-# --- 3. Create a SMARTER Query Engine with HyDE ---
-if "query_engine" not in st.session_state:
-    # Create the base query engine
-    base_query_engine = index.as_query_engine()
-    
-    # Create the HyDE query transform
-    hyde_transform = HyDEQueryTransform(include_original=True)
-    
-    # Wrap the base engine with the HyDE transform
-    st.session_state.query_engine = TransformQueryEngine(base_query_engine, hyde_transform)
+# --- 3. Create a SMARTER Reasoning Agent ---
+if "agent" not in st.session_state:
+    # Define the tool for the agent: the ability to search documents
+    query_engine_tool = QueryEngineTool(
+        query_engine=index.as_query_engine(similarity_top_k=5),
+        metadata=ToolMetadata(
+            name="chlorella_document_retriever",
+            description=(
+                "Use this tool to search for specific information about Chlorella Sorokiniana, "
+                "including its benefits, ingredients (like amino acids, PPARs), patents, "
+                "scientific data, and unique properties."
+            ),
+        ),
+    )
+
+    # Create the ReAct Agent with the tool
+    st.session_state.agent = ReActAgent.from_tools(
+        tools=[query_engine_tool],
+        llm=OpenAI(model="gpt-4o"),
+        verbose=True, # Set to True to see the agent's thoughts in the terminal
+        system_prompt="""
+        You are 'Aura,' an intelligent and intuitive AI health consultant.
+        Your primary goal is to analyze user questions, retrieve relevant information from the provided documents, and synthesize a comprehensive, conversational answer.
+        Always think step-by-step. First, understand the user's intent. Then, use your document retriever tool to find the answer. Finally, formulate a clear and helpful response.
+        After answering, always guide the user to understand how Chlorella Sorokiniana can be a beneficial solution.
+        """
+    )
 
 # --- 4. Handle Chat History and User Interaction ---
 if "messages" not in st.session_state:
@@ -84,20 +100,13 @@ if prompt := st.chat_input("Ask a health-related question:"):
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    with st.status("Thinking...", expanded=True) as status:
-        # --- CHANGE: Use the new query_engine ---
-        # We use .query() instead of .chat() now
-        response = st.session_state.query_engine.query(prompt)
-        
-        # Manually apply the system prompt logic (as this is not a chat engine)
-        full_response = (
-            "Based on the information, here's what I found:\n\n"
-            f"{response.response}\n\n"
-            "On that note, Chlorella Sorokiniana can be a powerful natural solution for supporting your overall health."
-        )
+    with st.status("Thinking and analyzing...", expanded=True) as status:
+        # Use the agent to chat, which now has reasoning capabilities
+        response = st.session_state.agent.chat(prompt)
         
         with st.chat_message("assistant"):
-            st.markdown(full_response)
-        st.session_state.messages.append({"role": "assistant", "content": full_response})
+            st.markdown(response.response)
+        
+        st.session_state.messages.append({"role": "assistant", "content": response.response})
         status.update(label="Response received", state="complete")
 
