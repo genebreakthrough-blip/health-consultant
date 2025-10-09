@@ -62,25 +62,30 @@ with st.sidebar:
 
 # --- 3. Create a SMARTER Reasoning Agent ---
 if "agent" not in st.session_state:
-    # Define the tool for the agent: the ability to search documents
+    # --- THIS IS THE MODIFIED PART ---
+    # Define a more thorough query engine
+    query_engine = index.as_query_engine(
+        similarity_top_k=10, # Retrieve more chunks
+        response_mode="compact" # Synthesize across all chunks
+    )
+    # -----------------------------
+    
+    # Define the tool for the agent using the new query engine
     query_engine_tool = QueryEngineTool(
-        query_engine=index.as_query_engine(similarity_top_k=5),
+        query_engine=query_engine,
         metadata=ToolMetadata(
             name="chlorella_document_retriever",
             description=(
-                "Use this tool to search for specific information about Chlorella Sorokiniana, "
-                "including its benefits, ingredients (like amino acids, PPARs), patents, "
-                "scientific data, and unique properties."
+                "Use this tool to search for specific information about Chlorella Sorokiniana..."
             ),
         ),
     )
 
-    # --- THIS IS THE CORRECTED LINE ---
     # Create the OpenAI Agent with the tool
     st.session_state.agent = OpenAIAgent.from_tools(
         tools=[query_engine_tool],
         llm=OpenAI(model="gpt-4o"),
-        verbose=True, # Set to True to see the agent's thoughts in the terminal
+        verbose=True,
         system_prompt="""
         You are 'Aura,' an expert AI health consultant. Your persona is empathetic, deeply analytical, and transparent.
 
@@ -118,3 +123,4 @@ if prompt := st.chat_input("Ask a health-related question:"):
         
         st.session_state.messages.append({"role": "assistant", "content": response.response})
         status.update(label="Response received", state="complete")
+
