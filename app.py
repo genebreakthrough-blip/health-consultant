@@ -1,8 +1,8 @@
 import os
 import streamlit as st
 from llama_index.core import VectorStoreIndex, SimpleDirectoryReader
-from llama_index.core.agent import ReActAgent
-# --- FIXED: Updated the import path for OpenAI ---
+# --- FIXED: Updated the import path for the Agent ---
+from llama_index.agent.react import ReActAgent 
 from llama_index.llms.openai import OpenAI
 from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
@@ -110,5 +110,6 @@ if prompt := st.chat_input("Ask a health-related question:"):
         
         st.session_state.messages.append({"role": "assistant", "content": response.response})
         status.update(label="Response received", state="complete")
+
 
 
