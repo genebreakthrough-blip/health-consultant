@@ -75,8 +75,9 @@ if "agent" not in st.session_state:
         ),
     )
 
-    # Create the ReAct Agent with the tool
-    st.session_state.agent = ReActAgent.from_tools(
+    # --- THIS IS THE CORRECTED LINE ---
+    # Create the OpenAI Agent with the tool
+    st.session_state.agent = OpenAIAgent.from_tools(
         tools=[query_engine_tool],
         llm=OpenAI(model="gpt-4o"),
         verbose=True, # Set to True to see the agent's thoughts in the terminal
@@ -117,10 +118,3 @@ if prompt := st.chat_input("Ask a health-related question:"):
         
         st.session_state.messages.append({"role": "assistant", "content": response.response})
         status.update(label="Response received", state="complete")
-
-
-
-
-
-
-
