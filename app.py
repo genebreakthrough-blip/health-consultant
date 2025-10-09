@@ -6,6 +6,7 @@ from llama_index.agent.openai import OpenAIAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
+from llama_index.agent.react import ReActAgent
 
 # --- 1. API Key Configuration ---
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
@@ -117,6 +118,7 @@ if prompt := st.chat_input("Ask a health-related question:"):
         
         st.session_state.messages.append({"role": "assistant", "content": response.response})
         status.update(label="Response received", state="complete")
+
 
 
 
