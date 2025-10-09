@@ -57,7 +57,7 @@ def get_good_examples(limit=3):
 if "agent" not in st.session_state:
     # --- CORRECTED IMPORT PATHS FOR NEW PACKAGES ---
     from llama_index.retrievers.bm25 import BM25Retriever
-    from llama_index.retrievers.hybrid import HybridRetriever
+    from llama_index.core.retrievers import HybridRetriever
     
     vector_retriever = index.as_retriever(similarity_top_k=5)
     nodes = list(index.docstore.docs.values())
@@ -150,5 +150,6 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "question": prompt
         })
         status.update(label="Response received", state="complete")
+
 
 
