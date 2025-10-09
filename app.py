@@ -2,6 +2,8 @@ import os
 import streamlit as st
 import firebase_admin
 from firebase_admin import credentials, firestore
+# --- NEW: Import the json library to parse secrets ---
+import json
 from llama_index.core import VectorStoreIndex, SimpleDirectoryReader
 from llama_index.agent.openai import OpenAIAgent
 from llama_index.llms.openai import OpenAI
@@ -13,16 +15,19 @@ os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
 os.environ["LLAMA_CLOUD_API_KEY"] = st.secrets.get("LLAMA_CLOUD_API_KEY")
 
 # --- CORRECTED: Firebase Initialization ---
-# Replaced deprecated @st.singleton with @st.cache_resource
 @st.cache_resource
 def initialize_firestore():
     """Initializes a connection to the Firestore database."""
     try:
         # Get credentials from Streamlit secrets
-        service_account_info = st.secrets["FIREBASE_SERVICE_ACCOUNT"]
-        cred = credentials.Certificate(dict(service_account_info))
+        service_account_str = st.secrets["FIREBASE_SERVICE_ACCOUNT"]
         
-        # Check if the app is already initialized
+        # --- NEW: Parse the string secret into a dictionary ---
+        service_account_info = json.loads(service_account_str)
+        # --- END OF NEW PART ---
+
+        cred = credentials.Certificate(service_account_info)
+        
         if not firebase_admin._apps:
             firebase_admin.initialize_app(cred)
             
@@ -50,7 +55,6 @@ local_css("style.css")
 @st.cache_resource(show_spinner="Processing your documents...")
 def load_and_index_data():
     """Loads data, parses PDFs, creates an index, and returns both."""
-    # ... (rest of your function is the same)
     if not os.environ.get("LLAMA_CLOUD_API_KEY") or not os.environ.get("OPENAI_API_KEY"):
         st.error("API keys are not configured.")
         st.stop()
@@ -61,7 +65,7 @@ def load_and_index_data():
 
 index, documents = load_and_index_data()
 
-# --- (Your existing Admin Sidebar here) ---
+# --- (Your existing Admin Sidebar here, if you have one) ---
 # ...
 
 # --- NEW: Functions to interact with Firestore Memory ---
@@ -95,12 +99,24 @@ def get_good_examples(limit=3):
 
 # --- 3. Create a SMARTER Reasoning Agent (with memory) ---
 if "agent" not in st.session_state:
-    # (Your Hybrid Search setup is the same)
-    from llama_index.core.retrievers import BM25Retriever
+    # --- CORRECTED IMPORT PATH ---
+    from llama_index.retrievers.bm25 import BM25Retriever
     from llama_index.retrievers.hybrid import HybridRetriever
+    
     vector_retriever = index.as_retriever(similarity_top_k=5)
-    bm25_retriever = BM25Retriever.from_defaults(nodes=list(index.docstore.docs.values()), similarity_top_k=5)
-    hybrid_retriever = HybridRetriever(retrievers=[vector_retriever, bm25_retriever])
+    # Corrected node retrieval for BM25
+    nodes = list(index.docstore.docs.values())
+    if not nodes:
+        st.warning("No documents found to create a keyword retriever. Keyword search will be disabled.")
+        bm25_retriever = None
+    else:
+        bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=5)
+
+    if bm25_retriever:
+        hybrid_retriever = HybridRetriever(retrievers=[vector_retriever, bm25_retriever])
+    else:
+        hybrid_retriever = vector_retriever # Fallback to vector search only
+
     query_engine = index.as_query_engine(retriever=hybrid_retriever)
     
     query_engine_tool = QueryEngineTool(
@@ -111,10 +127,9 @@ if "agent" not in st.session_state:
         ),
     )
     
-    # --- MODIFIED: The system prompt will now be dynamic ---
     st.session_state.agent_tools = [query_engine_tool]
-    st.session_state.base_system_prompt="""
-        You are 'Aura,' an expert AI health consultant. Your persona is empathetic, deeply analytical, and transparent.
+    st.session_state.base_system_prompt = """
+        You are 'Aura,' an expert AI health consultant. Your persona is empathetic, deeply analytical, and transparent.
 
         **Your Core Task:** To answer user questions by first rigorously analyzing the provided documents and then synthesizing that information into a clear, helpful response.
 
@@ -137,13 +152,12 @@ if "messages" not in st.session_state:
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
-        # --- NEW: Add feedback buttons to past assistant messages ---
         if message["role"] == "assistant" and "id" in message:
             col1, col2, _ = st.columns([1, 1, 5])
             with col1:
-                st.button("👍", key=f"good_{message['id']}", on_click=save_feedback, args=(message["question"], message["content"], True))
+                st.button("👍", key=f"good_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], True))
             with col2:
-                st.button("👎", key=f"bad_{message['id']}", on_click=save_feedback, args=(message["question"], message["content"], False))
+                st.button("👎", key=f"bad_{message['id']}", on_click=save_feedback, args=(message.get("question", ""), message["content"], False))
 
 # Get user input
 if prompt := st.chat_input("Ask a health-related question:"):
@@ -152,7 +166,6 @@ if prompt := st.chat_input("Ask a health-related question:"):
         st.markdown(prompt)
 
     with st.status("Thinking, analyzing, and remembering...", expanded=True) as status:
-        # --- NEW: Dynamically create the agent with memory ---
         good_examples = get_good_examples()
         dynamic_prompt = st.session_state.base_system_prompt + good_examples
         
@@ -165,12 +178,10 @@ if prompt := st.chat_input("Ask a health-related question:"):
         
         response = agent.chat(prompt)
         
-        # Add a unique ID for feedback tracking
         message_id = os.urandom(8).hex()
         
         with st.chat_message("assistant"):
             st.markdown(response.response)
-            # Add feedback buttons for the new message
             col1, col2, _ = st.columns([1, 1, 5])
             with col1:
                 st.button("👍", key=f"good_{message_id}", on_click=save_feedback, args=(prompt, response.response, True))
@@ -181,7 +192,7 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "role": "assistant", 
             "content": response.response, 
             "id": message_id,
-            "question": prompt # Store the question that led to this answer
+            "question": prompt
         })
         status.update(label="Response received", state="complete")
 
