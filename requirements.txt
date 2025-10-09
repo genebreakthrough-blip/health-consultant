@@ -7,7 +7,8 @@ llama-index-llms-openai
 llama-index-agent-openai
 firebase-admin
 llama-index-retrievers-bm25
-llama-index-retrievers-hybrid
+
+
 
 
 
