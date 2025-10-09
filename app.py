@@ -8,6 +8,10 @@ from llama_index.agent.openai import OpenAIAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
+from llama_index.core.retrievers import BaseRetriever
+from llama_index.core.schema import QueryBundle, NodeWithScore
+from llama_index.retrievers.bm25 import BM25Retriever
+from typing import List
 
 # --- 1. API & DB Configuration ---
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
@@ -55,24 +59,18 @@ def get_good_examples(limit=3):
 
 # --- 3. Create a SMARTER Reasoning Agent (with memory) ---
 if "agent" not in st.session_state:
-    # --- CORRECTED IMPORT PATHS FOR NEW PACKAGES ---
-    from llama_index.retrievers.bm25 import BM25Retriever
-    from llama_index.core.retrievers import HybridRetriever
-    
     vector_retriever = index.as_retriever(similarity_top_k=5)
     nodes = list(index.docstore.docs.values())
+    
     if not nodes:
-        st.warning("No documents found to create a keyword retriever. Keyword search will be disabled.")
-        bm25_retriever = None
+        st.warning("No documents found for keyword retriever.")
+        # Fallback to vector search only
+        query_engine = index.as_query_engine(similarity_top_k=5)
     else:
         bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=5)
-
-    if bm25_retriever:
-        hybrid_retriever = HybridRetriever(retrievers=[vector_retriever, bm25_retriever])
-    else:
-        hybrid_retriever = vector_retriever
-
-    query_engine = index.as_query_engine(retriever=hybrid_retriever)
+        # --- USE OUR NEW CUSTOM RETRIEVER ---
+        custom_retriever = CustomHybridRetriever(vector_retriever, bm25_retriever)
+        query_engine = index.as_query_engine(retriever=custom_retriever)
     
     query_engine_tool = QueryEngineTool(
         query_engine=query_engine,
@@ -150,6 +148,7 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "question": prompt
         })
         status.update(label="Response received", state="complete")
+
 
 
 
