@@ -5,5 +5,7 @@ openai
 pymupdf
 llama-index-llms-openai
 llama-index-agent-openai
+rank_bm25
+firebase-admin
 
 
