@@ -80,6 +80,23 @@ def get_good_examples(limit=3):
         examples += f"A good response was: {data['answer']}\n"
     return examples
 
+# --- Sidebar with Password-Protected Admin View ---
+with st.sidebar:
+    st.header("Admin Controls")
+    password = st.text_input("Enter Admin Password", type="password")
+    admin_password = st.secrets.get("ADMIN_PASSWORD", "")
+
+    if password == admin_password and admin_password:
+        st.success("Admin access granted!")
+        with st.expander("🔍 View Processed Documents"):
+            if documents:
+                for doc in documents:
+                    filename = doc.metadata.get('file_name', 'Unnamed Document')
+                    st.subheader(f"📄 {filename}")
+                    st.text_area(f"doc_content_{filename}", value=doc.get_content(), height=200, disabled=True)
+            else:
+                st.write("No documents have been processed yet.")
+
 # --- 3. Create a SMARTER Reasoning Agent (with memory) ---
 if "agent" not in st.session_state:
     # --- MOVED: Custom Hybrid Retriever Class (Based on your research) ---
@@ -190,4 +207,5 @@ if prompt := st.chat_input("Ask a health-related question:"):
             "question": prompt
         })
         status.update(label="Response received", state="complete")
+
 
