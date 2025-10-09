@@ -8,11 +8,12 @@ from llama_index.agent.openai import OpenAIAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from llama_parse import LlamaParse
-# --- NEW IMPORTS FOR CUSTOM RETRIEVER ---
+# --- IMPORTS FOR CUSTOM/HYBRID RETRIEVER ---
 from llama_index.core.retrievers import BaseRetriever
 from llama_index.core.schema import QueryBundle, NodeWithScore
 from llama_index.retrievers.bm25 import BM25Retriever
 from typing import List
+from llama_index.core.query_engine import RetrieverQueryEngine
 
 # --- 1. API & DB Configuration ---
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
@@ -112,9 +113,10 @@ if "agent" not in st.session_state:
         query_engine = index.as_query_engine(similarity_top_k=5)
     else:
         bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=5)
-        # --- USE OUR NEW CUSTOM RETRIEVER ---
         custom_retriever = CustomHybridRetriever(vector_retriever, bm25_retriever)
-        query_engine = index.as_query_engine(retriever=custom_retriever)
+        
+        # --- CORRECTED: Directly instantiate the RetrieverQueryEngine ---
+        query_engine = RetrieverQueryEngine(retriever=custom_retriever)
 
     # (The rest of the agent creation is the same)
     query_engine_tool = QueryEngineTool(
@@ -140,7 +142,10 @@ if "agent" not in st.session_state:
 
         **Crucial Rule:** Always base your answers on the information found in the documents first. If the documents do not contain the answer, you must state that clearly. For example: "Based on the documents provided, there is no information about [topic]."
 
-        """
+        ---
+        Below are some examples of past interactions that the user found helpful. 
+        Use them as a guide for the tone and style of your response.
+        """
 
 # --- 4. Handle Chat History and User Interaction ---
 # (This section is unchanged)
