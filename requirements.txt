@@ -2,5 +2,6 @@ streamlit
 llama-index
 llama-parse
 openai
+pymupdf
 llama-index-llms-openai
 llama-index-agent-openai
