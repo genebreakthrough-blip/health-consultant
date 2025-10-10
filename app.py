@@ -16,7 +16,6 @@ from typing import List
 from llama_index.core.query_engine import RetrieverQueryEngine
 import time
 from datetime import datetime
-import asyncio
 
 # --- Enhanced Configuration ---
 os.environ["OPENAI_API_KEY"] = st.secrets.get("OPENAI_API_KEY")
@@ -54,13 +53,60 @@ def initialize_firestore():
 
 db = initialize_firestore()
 
-def local_css(file_name):
-    """Loads a local CSS file."""
-    try:
-        with open(file_name) as f:
-            st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
-    except FileNotFoundError:
-        st.warning(f"CSS file '{file_name}' not found.")
+def inject_css():
+    """Inject CSS styles directly"""
+    st.markdown("""
+    <style>
+    /* Smooth transitions */
+    .stChatMessage {
+        transition: all 0.3s ease;
+    }
+
+    /* Better mobile responsiveness */
+    @media (max-width: 768px) {
+        .stChatInput {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: white;
+            padding: 1rem;
+            border-top: 1px solid #e0e0e0;
+        }
+    }
+
+    /* Loading animation */
+    @keyframes pulse {
+        0% { opacity: 1; }
+        50% { opacity: 0.5; }
+        100% { opacity: 1; }
+    }
+
+    .loading {
+        animation: pulse 1.5s ease-in-out infinite;
+    }
+
+    /* Custom styling for better appearance */
+    .main-header {
+        color: #2E8B57;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    
+    .language-selector {
+        margin-bottom: 1rem;
+    }
+    
+    .response-time {
+        font-size: 0.8em;
+        color: #666;
+        text-align: right;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+# Initialize CSS
+inject_css()
 
 # --- Enhanced UI with Language Support ---
 st.set_page_config(
@@ -70,10 +116,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-local_css("style.css")
-
 # Language selection in sidebar
 with st.sidebar:
+    st.markdown('<div class="language-selector">', unsafe_allow_html=True)
     st.header("🌍 Language Settings")
     selected_language = st.selectbox(
         "Choose your language:",
@@ -81,6 +126,7 @@ with st.sidebar:
         format_func=lambda x: SUPPORTED_LANGUAGES[x],
         index=0
     )
+    st.markdown('</div>', unsafe_allow_html=True)
     
     st.header("Admin Controls")
     password = st.text_input("Enter Admin Password", type="password")
@@ -137,7 +183,7 @@ def get_text(key):
     lang_data = MULTILINGUAL_TEXT.get(selected_language, MULTILINGUAL_TEXT["en"])
     return lang_data.get(key, MULTILINGUAL_TEXT["en"][key])
 
-st.title(get_text("title"))
+st.markdown(f'<h1 class="main-header">{get_text("title")}</h1>', unsafe_allow_html=True)
 
 # --- Enhanced Data Loading with Progress ---
 @st.cache_resource(show_spinner=False)
@@ -347,7 +393,7 @@ if prompt := st.chat_input(get_text("placeholder")):
                          on_click=save_feedback, 
                          args=(prompt, response.response, False, selected_language))
             with col3:
-                st.caption(f"Response time: {response_time:.2f}s")
+                st.markdown(f'<div class="response-time">Response time: {response_time:.2f}s</div>', unsafe_allow_html=True)
 
         st.session_state.messages.append({
             "role": "assistant", 
@@ -365,44 +411,11 @@ with st.sidebar:
     if st.session_state.messages:
         st.header("📊 Session Stats")
         total_messages = len(st.session_state.messages)
-        avg_response_time = sum(
-            msg.get('response_time', 0) for msg in st.session_state.messages 
-            if msg['role'] == 'assistant'
-        ) / max(1, len([msg for msg in st.session_state.messages if msg['role'] == 'assistant']))
+        assistant_messages = [msg for msg in st.session_state.messages if msg['role'] == 'assistant']
+        if assistant_messages:
+            avg_response_time = sum(msg.get('response_time', 0) for msg in assistant_messages) / len(assistant_messages)
+        else:
+            avg_response_time = 0
         
         st.metric("Total Messages", total_messages)
         st.metric("Avg Response Time", f"{avg_response_time:.2f}s")
-
-# --- Enhanced CSS (add to style.css) ---
-"""
-<style>
-/* Smooth transitions */
-.stChatMessage {
-    transition: all 0.3s ease;
-}
-
-/* Better mobile responsiveness */
-@media (max-width: 768px) {
-    .stChatInput {
-        position: fixed;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        background: white;
-        padding: 1rem;
-        border-top: 1px solid #e0e0e0;
-    }
-}
-
-/* Loading animation */
-@keyframes pulse {
-    0% { opacity: 1; }
-    50% { opacity: 0.5; }
-    100% { opacity: 1; }
-}
-
-.loading {
-    animation: pulse 1.5s ease-in-out infinite;
-}
-</style>
-"""
