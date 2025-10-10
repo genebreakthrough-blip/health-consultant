@@ -37,18 +37,41 @@ SUPPORTED_LANGUAGES = {
     "hi": "हिन्दी"
 }
 
-# --- Firebase Initialization ---
+# --- Firebase Initialization with Better Error Handling ---
 @st.cache_resource
 def initialize_firestore():
     try:
+        # Check if secrets are available
+        if "FIREBASE_SERVICE_ACCOUNT" not in st.secrets:
+            st.warning("Firebase credentials not found in secrets. Feedback features will be disabled.")
+            return None
+            
         service_account_str = st.secrets["FIREBASE_SERVICE_ACCOUNT"]
-        service_account_info = json.loads(service_account_str)
+        
+        # Handle both string and dict formats
+        if isinstance(service_account_str, str):
+            service_account_info = json.loads(service_account_str)
+        else:
+            service_account_info = service_account_str
+            
         cred = credentials.Certificate(service_account_info)
+        
         if not firebase_admin._apps:
             firebase_admin.initialize_app(cred)
-        return firestore.client()
+        
+        # Test connection
+        db = firestore.client()
+        # Try a simple operation to verify connection
+        db.collection('test_connection').limit(1).get()
+        
+        st.success("Firestore connected successfully!")
+        return db
+        
+    except json.JSONDecodeError as e:
+        st.error(f"Invalid Firebase service account JSON: {e}")
+        return None
     except Exception as e:
-        st.error(f"Failed to initialize Firestore: {e}. Please check your secrets configuration.")
+        st.warning(f"Firestore initialization failed: {e}. Feedback features will be disabled.")
         return None
 
 db = initialize_firestore()
@@ -102,6 +125,14 @@ def inject_css():
         color: #666;
         text-align: right;
     }
+    
+    .warning-banner {
+        background-color: #fff3cd;
+        border: 1px solid #ffeaa7;
+        border-radius: 5px;
+        padding: 10px;
+        margin: 10px 0;
+    }
     </style>
     """, unsafe_allow_html=True)
 
@@ -142,6 +173,14 @@ with st.sidebar:
                     st.text_area(f"doc_content_{filename}", value=doc.get_content(), height=200, disabled=True)
             else:
                 st.write("No documents have been processed yet.")
+
+# Show Firestore status
+if db is None:
+    st.markdown("""
+    <div class="warning-banner">
+    ⚠️ <strong>Note:</strong> Feedback system is currently disabled. Your likes/dislikes won't be saved.
+    </div>
+    """, unsafe_allow_html=True)
 
 # Multilingual titles and prompts
 MULTILINGUAL_TEXT = {
@@ -193,43 +232,73 @@ def load_and_index_data():
         st.stop()
     
     with st.spinner(get_text("loading")):
-        parser = LlamaParse(result_type="markdown", verbose=True)
-        documents = SimpleDirectoryReader("data", file_extractor={".pdf": parser}).load_data()
-        index = VectorStoreIndex.from_documents(documents)
-        return index, documents
+        try:
+            parser = LlamaParse(result_type="markdown", verbose=True)
+            documents = SimpleDirectoryReader("data", file_extractor={".pdf": parser}).load_data()
+            index = VectorStoreIndex.from_documents(documents)
+            return index, documents
+        except Exception as e:
+            st.error(f"Error loading documents: {e}")
+            # Create empty index as fallback
+            from llama_index.core import Document
+            documents = [Document(text="No documents available.")]
+            index = VectorStoreIndex.from_documents(documents)
+            return index, documents
 
 if 'index' not in st.session_state or 'documents' not in st.session_state:
     st.session_state.index, st.session_state.documents = load_and_index_data()
 
-# --- Enhanced Firebase Functions ---
+# --- Enhanced Firebase Functions with Error Handling ---
 def save_feedback(question, answer, is_good, user_language='en'):
-    if db is not None and is_good:
-        feedback_ref = db.collection('user_feedback').document()
-        feedback_ref.set({
-            'question': question,
-            'answer': answer,
-            'language': user_language,
-            'timestamp': firestore.SERVER_TIMESTAMP
-        })
-        st.toast(get_text("thanks"), icon="👍")
+    """Save feedback to Firestore with error handling"""
+    if db is None:
+        return  # Firestore not available
+    
+    try:
+        if is_good:
+            feedback_ref = db.collection('user_feedback').document()
+            feedback_ref.set({
+                'question': question,
+                'answer': answer,
+                'language': user_language,
+                'timestamp': firestore.SERVER_TIMESTAMP
+            })
+            st.toast(get_text("thanks"), icon="👍")
+    except Exception as e:
+        # Silently fail - don't disrupt user experience
+        pass
 
 def get_good_examples(limit=3, language_filter=None):
+    """Get good examples from Firestore with robust error handling"""
     if db is None:
-        return ""
+        return ""  # Return empty string if Firestore not available
     
-    query = db.collection('user_feedback').order_by('timestamp', direction=firestore.Query.DESCENDING)
-    
-    if language_filter:
-        query = query.where('language', '==', language_filter)
-    
-    docs = query.limit(limit).stream()
-    examples = ""
-    for doc in docs:
-        data = doc.to_dict()
-        examples += f"\n\nExample of a good past interaction:\n"
-        examples += f"User asked: {data['question']}\n"
-        examples += f"A good response was: {data['answer']}\n"
-    return examples
+    try:
+        # Build query
+        query = db.collection('user_feedback').order_by('timestamp', direction=firestore.Query.DESCENDING)
+        
+        # Apply language filter if specified
+        if language_filter:
+            query = query.where('language', '==', language_filter)
+        
+        # Execute query with timeout handling
+        docs = query.limit(limit).stream()
+        
+        examples = ""
+        count = 0
+        for doc in docs:
+            data = doc.to_dict()
+            examples += f"\n\nExample of a good past interaction:\n"
+            examples += f"User asked: {data.get('question', 'Unknown')}\n"
+            examples += f"A good response was: {data.get('answer', 'Unknown')}\n"
+            count += 1
+        
+        return examples
+        
+    except Exception as e:
+        # Log the error but don't break the application
+        print(f"Error fetching examples from Firestore: {e}")
+        return ""  # Return empty string on error
 
 # --- Enhanced Custom Hybrid Retriever ---
 class EnhancedHybridRetriever(BaseRetriever):
@@ -240,91 +309,108 @@ class EnhancedHybridRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
-        # Retrieve from both methods
-        vector_nodes = self._vector_retriever.retrieve(query_bundle)
-        keyword_nodes = self._keyword_retriever.retrieve(query_bundle)
-        
-        # Combine and deduplicate
-        all_nodes = {}
-        for node in vector_nodes:
-            if node.node.node_id not in all_nodes:
-                all_nodes[node.node.node_id] = node
-                # Boost vector search scores slightly
-                node.score = node.score * 1.1 if node.score else 0.5
-        
-        for node in keyword_nodes:
-            if node.node.node_id in all_nodes:
-                # If both retrievers found it, boost the score
-                all_nodes[node.node.node_id].score = (all_nodes[node.node.node_id].score or 0) + 0.2
-            else:
-                all_nodes[node.node.node_id] = node
-        
-        # Sort by score and return
-        sorted_nodes = sorted(all_nodes.values(), key=lambda x: x.score or 0, reverse=True)
-        return sorted_nodes[:10]  # Return top 10
+        try:
+            # Retrieve from both methods
+            vector_nodes = self._vector_retriever.retrieve(query_bundle)
+            keyword_nodes = self._keyword_retriever.retrieve(query_bundle)
+            
+            # Combine and deduplicate
+            all_nodes = {}
+            for node in vector_nodes:
+                if node.node.node_id not in all_nodes:
+                    all_nodes[node.node.node_id] = node
+                    # Boost vector search scores slightly
+                    node.score = node.score * 1.1 if node.score else 0.5
+            
+            for node in keyword_nodes:
+                if node.node.node_id in all_nodes:
+                    # If both retrievers found it, boost the score
+                    all_nodes[node.node.node_id].score = (all_nodes[node.node.node_id].score or 0) + 0.2
+                else:
+                    all_nodes[node.node.node_id] = node
+            
+            # Sort by score and return
+            sorted_nodes = sorted(all_nodes.values(), key=lambda x: x.score or 0, reverse=True)
+            return sorted_nodes[:10]  # Return top 10
+        except Exception as e:
+            # Fallback to vector retriever only
+            st.warning(f"Hybrid retrieval failed, using vector search only: {e}")
+            return self._vector_retriever.retrieve(query_bundle)[:10]
 
 # --- Initialize Enhanced Agent ---
 if "agent" not in st.session_state:
-    # Create enhanced retrievers
-    vector_retriever = st.session_state.index.as_retriever(similarity_top_k=7)
-    nodes = list(st.session_state.index.docstore.docs.values())
-    
-    if nodes:
-        bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=7)
-        enhanced_retriever = EnhancedHybridRetriever(vector_retriever, bm25_retriever)
-        query_engine = RetrieverQueryEngine(retriever=enhanced_retriever)
-    else:
-        query_engine = st.session_state.index.as_query_engine(similarity_top_k=7)
+    try:
+        # Create enhanced retrievers
+        vector_retriever = st.session_state.index.as_retriever(similarity_top_k=7)
+        nodes = list(st.session_state.index.docstore.docs.values())
+        
+        if nodes and len(nodes) > 0:
+            bm25_retriever = BM25Retriever.from_defaults(nodes=nodes, similarity_top_k=7)
+            enhanced_retriever = EnhancedHybridRetriever(vector_retriever, bm25_retriever)
+            query_engine = RetrieverQueryEngine(retriever=enhanced_retriever)
+        else:
+            query_engine = st.session_state.index.as_query_engine(similarity_top_k=7)
 
-    query_engine_tool = QueryEngineTool(
-        query_engine=query_engine,
-        metadata=ToolMetadata(
-            name="chlorella_document_retriever",
-            description=("Use this tool to search for specific scientific and nutritional information about Chlorella Sorokiniana..."),
-        ),
-    )
-    
-    st.session_state.agent_tools = [query_engine_tool]
-    
-    # Enhanced multilingual system prompt
-    st.session_state.base_system_prompt = f"""
-    You are 'Aura,' an expert AI health consultant. You are designed to be multilingual and responsive.
+        query_engine_tool = QueryEngineTool(
+            query_engine=query_engine,
+            metadata=ToolMetadata(
+                name="chlorella_document_retriever",
+                description=("Use this tool to search for specific scientific and nutritional information about Chlorella Sorokiniana..."),
+            ),
+        )
+        
+        st.session_state.agent_tools = [query_engine_tool]
+        
+        # Enhanced multilingual system prompt
+        st.session_state.base_system_prompt = f"""
+        You are 'Aura,' an expert AI health consultant. You are designed to be multilingual and responsive.
 
-    **Language Response Rule:** Always respond in the same language as the user's question. If the user asks in multiple languages, respond in the dominant language of their query.
+        **Language Response Rule:** Always respond in the same language as the user's question. If the user asks in multiple languages, respond in the dominant language of their query.
 
-    **Your Core Task:** To answer user questions by rigorously analyzing our internal research data and presenting the findings in an authoritative and helpful manner.
+        **Your Core Task:** To answer user questions by rigorously analyzing our internal research data and presenting the findings in an authoritative and helpful manner.
 
-    **Multilingual Capabilities:**
-    - Detect the user's language automatically
-    - Provide accurate, culturally appropriate responses
-    - Maintain professional tone across all languages
+        **Multilingual Capabilities:**
+        - Detect the user's language automatically
+        - Provide accurate, culturally appropriate responses
+        - Maintain professional tone across all languages
 
-    **Response Guidelines:**
-    1. **Be Direct and Responsive:** Answer questions directly without unnecessary preamble
-    2. **Use Professional Language:** Present information authoritatively using phrases like "Our research indicates..." or "The data shows..."
-    3. **Handle Unknowns Gracefully:** If information is missing, say "Based on our current research database..."
-    4. **Be Concise but Thorough:** Provide complete answers without unnecessary verbosity
-    5. **Maintain Context:** Remember conversation history and reference previous points when relevant
+        **Response Guidelines:**
+        1. **Be Direct and Responsive:** Answer questions directly without unnecessary preamble
+        2. **Use Professional Language:** Present information authoritatively using phrases like "Our research indicates..." or "The data shows..."
+        3. **Handle Unknowns Gracefully:** If information is missing, say "Based on our current research database..."
+        4. **Be Concise but Thorough:** Provide complete answers without unnecessary verbosity
+        5. **Maintain Context:** Remember conversation history and reference previous points when relevant
 
-    **Technical Instructions:**
-    - Always format responses professionally with clear structure
-    - Use bullet points or numbered lists for multiple items
-    - Include key takeaways when appropriate
-    - Be proactive in providing complete information
+        **Technical Instructions:**
+        - Always format responses professionally with clear structure
+        - Use bullet points or numbered lists for multiple items
+        - Include key takeaways when appropriate
+        - Be proactive in providing complete information
 
-    Below are examples of helpful interactions. Use them as guidance:
-    """
+        Below are examples of helpful interactions. Use them as guidance:
+        """
+        
+    except Exception as e:
+        st.error(f"Error initializing agent: {e}")
+        # Create a basic agent as fallback
+        st.session_state.agent_tools = []
+        st.session_state.base_system_prompt = "You are a helpful health consultant."
 
 # --- Enhanced Chat History with Typing Effect ---
 def stream_response(text, speed=0.02):
     """Simulate typing effect for better user experience"""
     placeholder = st.empty()
     displayed_text = ""
-    for char in text:
-        displayed_text += char
-        placeholder.markdown(displayed_text)
-        time.sleep(speed)
-    return displayed_text
+    try:
+        for char in text:
+            displayed_text += char
+            placeholder.markdown(displayed_text)
+            time.sleep(speed)
+        return displayed_text
+    except Exception:
+        # Fallback: just display the text normally
+        placeholder.markdown(text)
+        return text
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -351,71 +437,97 @@ if prompt := st.chat_input(get_text("placeholder")):
         st.markdown(prompt)
 
     with st.status(get_text("thinking"), expanded=True) as status:
-        # Enhanced context with language-specific examples
-        good_examples = get_good_examples(language_filter=selected_language)
-        dynamic_prompt = st.session_state.base_system_prompt + good_examples
-        
-        # Add language context
-        current_language_name = SUPPORTED_LANGUAGES.get(selected_language, "English")
-        dynamic_prompt += f"\n\nCurrent user language: {current_language_name}. Respond in this language."
-        
-        # Initialize or update agent
-        if "agent" in st.session_state:
-            st.session_state.agent.system_prompt = dynamic_prompt
-            agent = st.session_state.agent
-        else:
-            agent = OpenAIAgent.from_tools(
-                tools=st.session_state.agent_tools,
-                llm=OpenAI(model="gpt-4", temperature=0.1),  # More consistent responses
-                verbose=True,
-                system_prompt=dynamic_prompt
-            )
-            st.session_state.agent = agent
-
-        # Get response
-        start_time = time.time()
-        response = agent.chat(prompt)
-        response_time = time.time() - start_time
-        
-        message_id = os.urandom(8).hex()
-        
-        with st.chat_message("assistant"):
-            # Use streaming for better UX
-            final_response = stream_response(response.response, speed=0.01)
+        try:
+            # Enhanced context with language-specific examples
+            good_examples = get_good_examples(language_filter=selected_language)
+            dynamic_prompt = st.session_state.base_system_prompt + good_examples
             
-            col1, col2, col3 = st.columns([1, 1, 5])
-            with col1:
-                st.button("👍", key=f"good_{message_id}", 
-                         on_click=save_feedback, 
-                         args=(prompt, response.response, True, selected_language))
-            with col2:
-                st.button("👎", key=f"bad_{message_id}", 
-                         on_click=save_feedback, 
-                         args=(prompt, response.response, False, selected_language))
-            with col3:
-                st.markdown(f'<div class="response-time">Response time: {response_time:.2f}s</div>', unsafe_allow_html=True)
+            # Add language context
+            current_language_name = SUPPORTED_LANGUAGES.get(selected_language, "English")
+            dynamic_prompt += f"\n\nCurrent user language: {current_language_name}. Respond in this language."
+            
+            # Initialize or update agent
+            if "agent" in st.session_state:
+                try:
+                    st.session_state.agent.system_prompt = dynamic_prompt
+                    agent = st.session_state.agent
+                except AttributeError:
+                    # Recreate agent if system_prompt attribute doesn't exist
+                    agent = OpenAIAgent.from_tools(
+                        tools=st.session_state.agent_tools,
+                        llm=OpenAI(model="gpt-4", temperature=0.1),
+                        verbose=True,
+                        system_prompt=dynamic_prompt
+                    )
+                    st.session_state.agent = agent
+            else:
+                agent = OpenAIAgent.from_tools(
+                    tools=st.session_state.agent_tools,
+                    llm=OpenAI(model="gpt-4", temperature=0.1),
+                    verbose=True,
+                    system_prompt=dynamic_prompt
+                )
+                st.session_state.agent = agent
 
-        st.session_state.messages.append({
-            "role": "assistant", 
-            "content": response.response, 
-            "id": message_id,
-            "question": prompt,
-            "response_time": response_time,
-            "language": selected_language
-        })
-        
-        status.update(label=get_text("received"), state="complete")
+            # Get response
+            start_time = time.time()
+            response = agent.chat(prompt)
+            response_time = time.time() - start_time
+            
+            message_id = os.urandom(8).hex()
+            
+            with st.chat_message("assistant"):
+                # Use streaming for better UX
+                final_response = stream_response(response.response, speed=0.01)
+                
+                col1, col2, col3 = st.columns([1, 1, 5])
+                with col1:
+                    st.button("👍", key=f"good_{message_id}", 
+                             on_click=save_feedback, 
+                             args=(prompt, response.response, True, selected_language))
+                with col2:
+                    st.button("👎", key=f"bad_{message_id}", 
+                             on_click=save_feedback, 
+                             args=(prompt, response.response, False, selected_language))
+                with col3:
+                    st.markdown(f'<div class="response-time">Response time: {response_time:.2f}s</div>', unsafe_allow_html=True)
+
+            st.session_state.messages.append({
+                "role": "assistant", 
+                "content": response.response, 
+                "id": message_id,
+                "question": prompt,
+                "response_time": response_time,
+                "language": selected_language
+            })
+            
+            status.update(label=get_text("received"), state="complete")
+            
+        except Exception as e:
+            status.update(label="Error generating response", state="error")
+            error_message = f"Sorry, I encountered an error: {str(e)}"
+            st.error(error_message)
+            
+            # Add error message to chat
+            message_id = os.urandom(8).hex()
+            st.session_state.messages.append({
+                "role": "assistant", 
+                "content": error_message, 
+                "id": message_id,
+                "question": prompt,
+                "error": True
+            })
 
 # --- Performance Monitoring ---
 with st.sidebar:
     if st.session_state.messages:
         st.header("📊 Session Stats")
         total_messages = len(st.session_state.messages)
-        assistant_messages = [msg for msg in st.session_state.messages if msg['role'] == 'assistant']
+        assistant_messages = [msg for msg in st.session_state.messages if msg['role'] == 'assistant' and not msg.get('error')]
         if assistant_messages:
             avg_response_time = sum(msg.get('response_time', 0) for msg in assistant_messages) / len(assistant_messages)
         else:
             avg_response_time = 0
         
         st.metric("Total Messages", total_messages)
-        st.metric("Avg Response Time", f"{avg_response_time:.2f}s")
+        st.metric("Avg Response Time", f"{avg_response_time:.2f}s" if avg_response_time > 0 else "N/A")
