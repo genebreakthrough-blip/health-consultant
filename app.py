@@ -613,7 +613,7 @@ for message in st.session_state.messages:
         if message["role"] == "assistant" and message.get("response_time"):
             st.caption(f"⏱️ Response time: {message['response_time']:.2f}s")
 
-   if message["role"] == "assistant":
+        if message["role"] == "assistant":
             # Display "Why This Matters" section if it exists
             if message.get("benefit_highlight"):
                 st.markdown(message["benefit_highlight"], unsafe_allow_html=True)
@@ -851,4 +851,5 @@ with col1:
             del st.session_state.agent
         st.session_state.conversation_count = 0
         st.rerun()
+
 
