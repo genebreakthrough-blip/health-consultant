@@ -613,6 +613,28 @@ for message in st.session_state.messages:
         if message["role"] == "assistant" and message.get("response_time"):
             st.caption(f"⏱️ Response time: {message['response_time']:.2f}s")
 
+   if message["role"] == "assistant":
+            # Display "Why This Matters" section if it exists
+            if message.get("benefit_highlight"):
+                st.markdown(message["benefit_highlight"], unsafe_allow_html=True)
+
+            # Re-create the feedback buttons and response time
+            if "id" in message:
+                st.markdown('<div class="feedback-buttons">', unsafe_allow_html=True)
+                col1, col2, col3 = st.columns([1, 1, 6])
+
+                with col1:
+                    st.button("👍", key=f"good_{message['id']}", on_click=store_feedback,
+                              args=(message['id'], message.get('question', ''), message['content'], 'positive', message.get('response_time', 0)))
+                with col2:
+                    st.button("👎", key=f"bad_{message['id']}", on_click=store_feedback,
+                              args=(message['id'], message.get('question', ''), message['content'], 'negative', message.get('response_time', 0)))
+                with col3:
+                     if message.get("response_time"):
+                        st.markdown(f'<div class="response-time">Response time: {message["response_time"]:.2f}s</div>', unsafe_allow_html=True)
+
+                st.markdown('</div>', unsafe_allow_html=True)
+
 # Handle both quick questions and regular input PROPERLY
 prompt = None
 
@@ -829,3 +851,4 @@ with col1:
             del st.session_state.agent
         st.session_state.conversation_count = 0
         st.rerun()
+
